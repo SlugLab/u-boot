@@ -666,6 +666,7 @@ int dm_pci_hose_probe_bus(struct udevice *bus)
 	} else {
 		sub_bus = pci_get_bus_max() + 1;
 	}
+	bus->seq_ = sub_bus;
 	debug("%s: bus = %d/%s\n", __func__, sub_bus, bus->name);
 	dm_pciauto_prescan_setup_bridge(bus, sub_bus);
 

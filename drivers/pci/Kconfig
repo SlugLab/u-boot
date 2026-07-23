@@ -114,6 +114,14 @@ config CXL_PCI
 	  Parse CXL PCIe DVSEC and register locator capabilities and inspect
 	  component HDM decoder state without programming the device.
 
+config PCIE_QEMU_CXL_PXB
+	bool "QEMU CXL PCI expander root bus"
+	depends on CXL_PCI
+	help
+	  Enumerate the separate root bus behind QEMU's pxb-cxl device using
+	  its read-only firmware capability. This is intended for virtual
+	  platforms and does not describe physical SiFive hardware.
+
 config PCIE_ECAM_SYNQUACER
 	bool "SynQuacer ECAM-based PCI host controller support"
 	select PCI_INIT_R
