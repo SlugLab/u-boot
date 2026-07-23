@@ -120,3 +120,158 @@ static int lib_test_cxl_dvsec_bad_length(struct unit_test_state *uts)
 	return 0;
 }
 LIB_TEST(lib_test_cxl_dvsec_bad_length, 0);
+
+static void cxl_test_add_regloc(struct cxl_test_cfg *cfg, u16 length)
+{
+	cxl_test_add_dvsec(cfg, 0x100, 0, PCI_VENDOR_ID_CXL,
+			   CXL_DVSEC_REG_LOCATOR, length);
+}
+
+static void cxl_test_add_regloc_entry(struct cxl_test_cfg *cfg, uint offset,
+				      u8 bir, u8 rbi, u64 reg_offset)
+{
+	put_unaligned_le32(bir | (rbi << 8) |
+			   (reg_offset & GENMASK(31, 16)),
+			   &cfg->data[offset]);
+	put_unaligned_le32(reg_offset >> 32, &cfg->data[offset + 4]);
+}
+
+static int lib_test_cxl_regloc(struct unit_test_state *uts)
+{
+	struct cxl_test_cfg cfg = {};
+	struct cxl_cfg_reader reader = {
+		.ctx = &cfg,
+		.read = cxl_test_cfg_read,
+	};
+	struct cxl_regloc entries[2];
+	size_t count;
+
+	cxl_test_add_regloc(&cfg, 0x1c);
+	cxl_test_add_regloc_entry(&cfg, 0x10c, 0,
+				  CXL_REGLOC_RBI_COMPONENT, 0x10000);
+	cxl_test_add_regloc_entry(&cfg, 0x114, 2,
+				  CXL_REGLOC_RBI_MEMDEV, 0x20000);
+
+	ut_assertok(cxl_parse_regloc(&reader, entries, ARRAY_SIZE(entries),
+				     &count));
+	ut_asserteq(2, count);
+	ut_asserteq(0, entries[0].bir);
+	ut_asserteq(CXL_REGLOC_RBI_COMPONENT, entries[0].rbi);
+	ut_asserteq_64(0x10000, entries[0].offset);
+	ut_asserteq(2, entries[1].bir);
+	ut_asserteq(CXL_REGLOC_RBI_MEMDEV, entries[1].rbi);
+	ut_asserteq_64(0x20000, entries[1].offset);
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_regloc, 0);
+
+static int lib_test_cxl_regloc_bad_bir(struct unit_test_state *uts)
+{
+	struct cxl_test_cfg cfg = {};
+	struct cxl_cfg_reader reader = {
+		.ctx = &cfg,
+		.read = cxl_test_cfg_read,
+	};
+	struct cxl_regloc entry;
+	size_t count;
+
+	cxl_test_add_regloc(&cfg, 0x14);
+	cxl_test_add_regloc_entry(&cfg, 0x10c, 6,
+				  CXL_REGLOC_RBI_COMPONENT, 0);
+	ut_asserteq(-EINVAL,
+		    cxl_parse_regloc(&reader, &entry, 1, &count));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_regloc_bad_bir, 0);
+
+static int lib_test_cxl_regloc_bad_payload(struct unit_test_state *uts)
+{
+	struct cxl_test_cfg cfg = {};
+	struct cxl_cfg_reader reader = {
+		.ctx = &cfg,
+		.read = cxl_test_cfg_read,
+	};
+	struct cxl_regloc entry;
+	size_t count;
+
+	cxl_test_add_regloc(&cfg, 0x15);
+	ut_asserteq(-EBADMSG,
+		    cxl_parse_regloc(&reader, &entry, 1, &count));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_regloc_bad_payload, 0);
+
+static int lib_test_cxl_regloc_capacity(struct unit_test_state *uts)
+{
+	struct cxl_test_cfg cfg = {};
+	struct cxl_cfg_reader reader = {
+		.ctx = &cfg,
+		.read = cxl_test_cfg_read,
+	};
+	struct cxl_regloc entry;
+	size_t count;
+
+	cxl_test_add_regloc(&cfg, 0x1c);
+	cxl_test_add_regloc_entry(&cfg, 0x10c, 0,
+				  CXL_REGLOC_RBI_COMPONENT, 0);
+	cxl_test_add_regloc_entry(&cfg, 0x114, 2,
+				  CXL_REGLOC_RBI_MEMDEV, 0);
+	ut_asserteq(-ENOSPC,
+		    cxl_parse_regloc(&reader, &entry, 1, &count));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_regloc_capacity, 0);
+
+static int lib_test_cxl_regloc_duplicate_component(struct unit_test_state *uts)
+{
+	struct cxl_test_cfg cfg = {};
+	struct cxl_cfg_reader reader = {
+		.ctx = &cfg,
+		.read = cxl_test_cfg_read,
+	};
+	struct cxl_regloc entries[2];
+	size_t count;
+
+	cxl_test_add_regloc(&cfg, 0x1c);
+	cxl_test_add_regloc_entry(&cfg, 0x10c, 0,
+				  CXL_REGLOC_RBI_COMPONENT, 0);
+	cxl_test_add_regloc_entry(&cfg, 0x114, 2,
+				  CXL_REGLOC_RBI_COMPONENT, 0);
+	ut_asserteq(-EEXIST,
+		    cxl_parse_regloc(&reader, entries, ARRAY_SIZE(entries),
+				     &count));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_regloc_duplicate_component, 0);
+
+static int lib_test_cxl_regloc_wrapping_component(struct unit_test_state *uts)
+{
+	struct cxl_test_cfg cfg = {};
+	struct cxl_cfg_reader reader = {
+		.ctx = &cfg,
+		.read = cxl_test_cfg_read,
+	};
+	struct cxl_regloc entry;
+	size_t count;
+
+	cxl_test_add_regloc(&cfg, 0x14);
+	cxl_test_add_regloc_entry(&cfg, 0x10c, 0,
+				  CXL_REGLOC_RBI_COMPONENT,
+				  0xffffffffffff0000ULL);
+	ut_asserteq(-ERANGE,
+		    cxl_parse_regloc(&reader, &entry, 1, &count));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_regloc_wrapping_component, 0);

@@ -28,8 +28,18 @@
 #define CXL_REGLOC_BIR(v)			((v) & GENMASK(2, 0))
 #define CXL_REGLOC_RBI(v)			(((v) >> 8) & 0xff)
 #define CXL_REGLOC_OFF_LOW(v)			((v) & GENMASK(31, 16))
+#define CXL_REGLOC_RBI_EMPTY			0
 #define CXL_REGLOC_RBI_COMPONENT		1
 #define CXL_REGLOC_RBI_MEMDEV			3
+#define CXL_COMPONENT_REG_BLOCK_SIZE		0x10000
+#define CXL_CM_OFFSET				0x1000
+#define CXL_CM_REGION_SIZE			0x1000
+#define CXL_CM_CAP_HDR_ID(v)			((v) & GENMASK(15, 0))
+#define CXL_CM_CAP_HDR_EXPECTED_ID		1
+#define CXL_CM_CAP_HDR_COUNT(v)			(((v) >> 24) & 0xff)
+#define CXL_CM_CAP_ID(v)			((v) & GENMASK(15, 0))
+#define CXL_CM_CAP_PTR(v)			((v) & GENMASK(31, 20))
+#define CXL_CM_CAP_ID_HDM			5
 #define CXL_HDM_DECODER_CAP_OFFSET		0
 #define CXL_HDM_DECODER_CTRL_OFFSET		4
 #define CXL_HDM_DECODER_COUNT(v) \
@@ -65,6 +75,7 @@ struct cxl_device_info {
 	u16 vendor;
 	u16 device;
 	u32 class_code;
+	u16 device_cap;
 	enum cxl_device_type type;
 	struct cxl_dvsec device_dvsec;
 	struct cxl_regloc component;
