@@ -107,6 +107,13 @@ config PCIE_ECAM_GENERIC
 	  Say Y here if you want to enable support for generic ECAM-based
 	  PCIe host controllers, such as the one emulated by QEMU.
 
+config CXL_PCI
+	bool "Read-only CXL PCI capability discovery"
+	depends on PCI
+	help
+	  Parse CXL PCIe DVSEC and register locator capabilities and inspect
+	  component HDM decoder state without programming the device.
+
 config PCIE_ECAM_SYNQUACER
 	bool "SynQuacer ECAM-based PCI host controller support"
 	select PCI_INIT_R
