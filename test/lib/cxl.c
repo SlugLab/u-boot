@@ -275,3 +275,13 @@ static int lib_test_cxl_regloc_wrapping_component(struct unit_test_state *uts)
 }
 
 LIB_TEST(lib_test_cxl_regloc_wrapping_component, 0);
+
+static int lib_test_cxl_cm_cap_pointer(struct unit_test_state *uts)
+{
+	/* QEMU encodes an HDM capability at byte offset 0x80. */
+	ut_asserteq(0x80, CXL_CM_CAP_PTR(0x08030005));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_cm_cap_pointer, 0);

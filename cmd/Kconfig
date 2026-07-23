@@ -1494,6 +1494,13 @@ config CMD_PCI
 	  peripherals. Sub-commands allow bus enumeration, displaying and
 	  changing configuration space and a few other features.
 
+config CMD_CXL
+	bool "cxl - inspect CXL PCI devices"
+	depends on CXL_PCI
+	help
+	  Provide read-only discovery of CXL PCI endpoints, their Register
+	  Locator DVSEC entries, and component HDM decoder state.
+
 config CMD_PCI_MPS
 	bool "pci_mps - Configure PCI device MPS"
 	depends on PCI

@@ -135,6 +135,7 @@ obj-$(CONFIG_CMD_OSD) += osd.o
 obj-$(CONFIG_CMD_PART) += part.o
 obj-$(CONFIG_CMD_PCAP) += pcap.o
 ifdef CONFIG_PCI
+obj-$(CONFIG_CMD_CXL) += cxl.o
 obj-$(CONFIG_CMD_PCI) += pci.o
 obj-$(CONFIG_CMD_PCI_MPS) += pci_mps.o
 endif

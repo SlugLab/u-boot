@@ -243,6 +243,26 @@ static int cxl_map_component(struct udevice *dev,
 	return 0;
 }
 
+static int cxl_regloc_physical(struct udevice *dev,
+			       const struct cxl_regloc *regloc,
+			       phys_addr_t *physical)
+{
+	u64 bar;
+	u64 bus_addr;
+	int ret;
+
+	ret = cxl_bar_base(dev, regloc->bir, &bar);
+	if (ret)
+		return ret;
+	if (regloc->offset > U64_MAX - bar)
+		return -ERANGE;
+	bus_addr = bar + regloc->offset;
+	*physical = dm_pci_bus_to_phys(dev, bus_addr, 1, PCI_REGION_TYPE,
+				       PCI_REGION_MEM);
+
+	return *physical ? 0 : -ERANGE;
+}
+
 static int cxl_read_hdm(void *component, struct cxl_device_info *info)
 {
 	u8 *cm = (u8 *)component + CXL_CM_OFFSET;
@@ -274,6 +294,33 @@ static int cxl_read_hdm(void *component, struct cxl_device_info *info)
 		info->hdm_ctrl = readl(hdm + CXL_HDM_DECODER_CTRL_OFFSET);
 		info->hdm_decoder_count =
 			CXL_HDM_DECODER_COUNT(info->hdm_cap);
+		if (info->hdm_decoder_count > CXL_MAX_HDM_DECODERS)
+			return -EOVERFLOW;
+		for (uint decoder = 0;
+		     decoder < info->hdm_decoder_count; decoder++) {
+			u32 base_lo;
+			u32 base_hi;
+			u32 size_lo;
+			u32 size_hi;
+
+			if (offset + CXL_HDM_DECODER0_CTRL(decoder) +
+			    sizeof(u32) > CXL_CM_REGION_SIZE)
+				return -ERANGE;
+			base_lo = readl(hdm +
+					CXL_HDM_DECODER0_BASE_LO(decoder));
+			base_hi = readl(hdm +
+					CXL_HDM_DECODER0_BASE_HI(decoder));
+			size_lo = readl(hdm +
+					CXL_HDM_DECODER0_SIZE_LO(decoder));
+			size_hi = readl(hdm +
+					CXL_HDM_DECODER0_SIZE_HI(decoder));
+			info->hdm[decoder].base =
+				((u64)base_hi << 32) | base_lo;
+			info->hdm[decoder].size =
+				((u64)size_hi << 32) | size_lo;
+			info->hdm[decoder].ctrl =
+				readl(hdm + CXL_HDM_DECODER0_CTRL(decoder));
+		}
 		found = true;
 	}
 
@@ -286,10 +333,8 @@ int cxl_probe_device(struct udevice *dev, struct cxl_device_info *info)
 		.ctx = dev,
 		.read = cxl_pci_cfg_read,
 	};
-	struct cxl_regloc entries[8];
 	void *component_regs;
 	u32 class_rev;
-	size_t count;
 	size_t index;
 	int ret;
 
@@ -327,16 +372,17 @@ int cxl_probe_device(struct udevice *dev, struct cxl_device_info *info)
 		 (info->device_cap & CXL_DVSEC_MEM_CAPABLE))
 		info->type = CXL_DEVICE_TYPE3;
 
-	ret = cxl_parse_regloc(&reader, entries, ARRAY_SIZE(entries), &count);
+	ret = cxl_parse_regloc(&reader, info->regloc,
+			       ARRAY_SIZE(info->regloc), &info->regloc_count);
 	if (ret)
 		return ret;
-	for (index = 0; index < count; index++) {
-		switch (entries[index].rbi) {
+	for (index = 0; index < info->regloc_count; index++) {
+		switch (info->regloc[index].rbi) {
 		case CXL_REGLOC_RBI_COMPONENT:
-			info->component = entries[index];
+			info->component = info->regloc[index];
 			break;
 		case CXL_REGLOC_RBI_MEMDEV:
-			info->device_regs = entries[index];
+			info->device_regs = info->regloc[index];
 			break;
 		default:
 			break;
@@ -349,6 +395,12 @@ int cxl_probe_device(struct udevice *dev, struct cxl_device_info *info)
 				&info->component_base);
 	if (ret)
 		return ret;
+	if (info->device_regs.rbi == CXL_REGLOC_RBI_MEMDEV) {
+		ret = cxl_regloc_physical(dev, &info->device_regs,
+					  &info->device_base);
+		if (ret)
+			return ret;
+	}
 	ret = cxl_read_hdm(component_regs, info);
 	if (ret)
 		return ret;
