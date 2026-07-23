@@ -21,6 +21,72 @@ The support for following drivers are already enabled:
 4. SiFive SPI Driver.
 5. MMC SPI Driver for MMC/SD support.
 
+QEMU synthetic CXL firmware
+---------------------------
+
+The ``sifive_unleashed_qemu_cxl_defconfig`` target supports the QEMU-only
+PCIe/CXL host bridge added to ``-M sifive_u``.  It does not describe hardware
+present on a physical HiFive Unleashed board.
+
+Build U-Boot from the top of this source tree:
+
+.. code-block:: bash
+
+   make O=build_sifive_u_cxl CROSS_COMPILE=riscv64-linux-gnu- \
+       sifive_unleashed_qemu_cxl_defconfig
+   make O=build_sifive_u_cxl CROSS_COMPILE=riscv64-linux-gnu- \
+       DTC=/usr/bin/dtc PYTHON3=/usr/bin/python3 -j8 u-boot.bin
+
+The defconfig runs ``pci enum`` and ``cxl init`` during ``preboot``.
+``cxl init`` reads the QEMU ``pxb-cxl`` firmware capability, assigns one
+contiguous part of the CFMWS to each CXL endpoint, and commits matching host
+bridge and endpoint HDM decoders.  The command is idempotent when the
+committed configuration already matches.
+
+The following command boots a Type 2 and a Type 3 device together.  The
+``0xe`` CFMWS restrictions request host-only CXL.mem coherency, the common
+mode supported by both synthetic devices.  Keep the first two command tokens
+as shown when testing this machine:
+
+.. code-block:: bash
+
+   qemu-system-riscv64 -M sifive_u \
+       -machine cxl=on \
+       -machine cxl-fmw.0.targets.0=cxl.1,cxl-fmw.0.size=4G,cxl-fmw.0.restrictions=0xe \
+       -smp 5 -m 2G -display none -serial stdio -monitor none -no-reboot \
+       -bios default -kernel build_sifive_u_cxl/u-boot.bin \
+       -device loader,file=/path/to/linux/Image,addr=0x90000000,force-raw=on \
+       -object memory-backend-ram,id=t3mem,size=256M,share=on \
+       -object memory-backend-ram,id=t3lsa,size=2M,share=on \
+       -device pxb-cxl,bus=pcie.0,bus_nr=64,id=cxl.1 \
+       -device cxl-rp,bus=cxl.1,port=0,id=rp-t2,chassis=0,slot=0 \
+       -device cxl-type2,bus=rp-t2,gpu-mode=0,mem-size=256M,cache-size=64M,id=t2 \
+       -device cxl-rp,bus=cxl.1,port=1,id=rp-t3,chassis=0,slot=1 \
+       -device cxl-type3,bus=rp-t3,volatile-memdev=t3mem,lsa=t3lsa,id=t3
+
+Useful firmware checks are:
+
+.. code-block:: none
+
+   => cxl init
+   => cxl list
+   => cxl info 41.00.0
+   => cxl info 42.00.0
+   => qfw list
+   => acpi list
+
+For an EFI-stub Linux ``Image`` preloaded at ``0x90000000``, pass its exact
+hexadecimal byte size to ``bootefi``:
+
+.. code-block:: none
+
+   => setenv bootargs 'earlycon=sbi console=hvc0 rdinit=/bin/sh loglevel=5'
+   => bootefi 90000000:<image-size-hex> ${fdtcontroladdr}
+
+An ACPI boot does not retain the SiFive UART node from the device tree.
+Enable ``CONFIG_HVC_RISCV_SBI`` and use ``console=hvc0`` for a self-contained
+initramfs smoke test.
+
 Booting from MMC using FSBL
 ---------------------------
 

@@ -1495,11 +1495,12 @@ config CMD_PCI
 	  changing configuration space and a few other features.
 
 config CMD_CXL
-	bool "cxl - inspect CXL PCI devices"
+	bool "cxl - initialize and inspect CXL PCI devices"
 	depends on CXL_PCI
 	help
-	  Provide read-only discovery of CXL PCI endpoints, their Register
-	  Locator DVSEC entries, and component HDM decoder state.
+	  Provide discovery of CXL PCI endpoints, their Register Locator DVSEC
+	  entries, component HDM decoder state, and QEMU firmware decoder
+	  initialization.
 
 config CMD_PCI_MPS
 	bool "pci_mps - Configure PCI device MPS"

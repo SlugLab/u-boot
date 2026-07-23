@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * Read-only CXL PCI capability discovery
+ * CXL PCI capability discovery and firmware HDM decoder setup
  */
 
 #include <cxl.h>
@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <string.h>
 #include <asm/io.h>
+#include <linux/delay.h>
 
 int cxl_find_dvsec(const struct cxl_cfg_reader *reader, u16 vendor, u16 id,
 		   struct cxl_dvsec *result)
@@ -141,6 +142,180 @@ int cxl_parse_regloc(const struct cxl_cfg_reader *reader,
 	return 0;
 }
 
+int cxl_dvsec_mem_capacity(const struct cxl_cfg_reader *reader,
+			   const struct cxl_dvsec *dvsec, u64 *capacity)
+{
+	u64 largest = 0;
+	uint end;
+	int index;
+
+	if (!reader || !reader->read || !dvsec || !capacity)
+		return -EINVAL;
+	if (dvsec->length < CXL_DVSEC_RANGE_SIZE_LOW(0) + sizeof(u32))
+		return -EBADMSG;
+	end = dvsec->offset + dvsec->length;
+
+	for (index = 0; index < CXL_DVSEC_RANGE_MAX; index++) {
+		u32 high;
+		u32 low;
+		u64 size;
+		int ret;
+
+		if (dvsec->offset + CXL_DVSEC_RANGE_SIZE_LOW(index) +
+		    sizeof(low) > end)
+			break;
+		ret = reader->read(reader->ctx,
+				   dvsec->offset +
+				   CXL_DVSEC_RANGE_SIZE_HIGH(index),
+				   &high, sizeof(high));
+		if (ret)
+			return ret;
+		ret = reader->read(reader->ctx,
+				   dvsec->offset +
+				   CXL_DVSEC_RANGE_SIZE_LOW(index),
+				   &low, sizeof(low));
+		if (ret)
+			return ret;
+		high = le32_to_cpu(high);
+		low = le32_to_cpu(low);
+		if (!(low & CXL_DVSEC_MEM_INFO_VALID))
+			continue;
+		size = ((u64)high << 32) |
+		       (low & CXL_DVSEC_MEM_SIZE_LOW_MASK);
+		largest = max(largest, size);
+	}
+
+	if (!largest)
+		return -ENODEV;
+	*capacity = largest;
+
+	return 0;
+}
+
+int cxl_hdm_build_decoder_config(u64 base, u64 size, u8 target,
+				 bool hostonly, bool bi,
+				 struct cxl_hdm_decoder_config *config)
+{
+	if (!config || !size || target > 7 ||
+	    !IS_ALIGNED(base, CXL_HDM_DECODER_MIN_ALIGN) ||
+	    !IS_ALIGNED(size, CXL_HDM_DECODER_MIN_ALIGN))
+		return -EINVAL;
+
+	*config = (struct cxl_hdm_decoder_config) {
+		.base_lo = lower_32_bits(base),
+		.base_hi = upper_32_bits(base),
+		.size_lo = lower_32_bits(size),
+		.size_hi = upper_32_bits(size),
+		.ctrl = CXL_HDM_DECODER_CTRL_COMMIT |
+			(hostonly ? CXL_HDM_DECODER_CTRL_HOSTONLY : 0) |
+			(bi ? CXL_HDM_DECODER_CTRL_BI : 0),
+		.target_list_lo = target,
+	};
+
+	return 0;
+}
+
+static int cxl_find_hdm(void *component, size_t component_size,
+			u8 **hdm, uint *decoder_count)
+{
+	u8 *cm = (u8 *)component + CXL_CM_OFFSET;
+	u32 cap_array;
+	uint cap_count;
+	uint index;
+
+	if (!component || component_size < CXL_COMPONENT_REG_BLOCK_SIZE)
+		return -EINVAL;
+	cap_array = readl(cm);
+	if (CXL_CM_CAP_HDR_ID(cap_array) != CXL_CM_CAP_HDR_EXPECTED_ID)
+		return -ENODEV;
+	cap_count = CXL_CM_CAP_HDR_COUNT(cap_array);
+
+	for (index = 1; index <= cap_count; index++) {
+		u32 header = readl(cm + index * sizeof(header));
+		u32 offset;
+		u32 cap;
+
+		if (CXL_CM_CAP_ID(header) != CXL_CM_CAP_ID_HDM)
+			continue;
+		offset = CXL_CM_CAP_PTR(header);
+		if (offset > CXL_CM_REGION_SIZE -
+		    (CXL_HDM_DECODER_CTRL_OFFSET + sizeof(u32)))
+			return -ERANGE;
+		*hdm = cm + offset;
+		cap = readl(*hdm + CXL_HDM_DECODER_CAP_OFFSET);
+		*decoder_count = CXL_HDM_DECODER_COUNT(cap);
+		if (*decoder_count > CXL_MAX_HDM_DECODERS)
+			return -EOVERFLOW;
+		return 0;
+	}
+
+	return -ENOENT;
+}
+
+int cxl_hdm_program_decoder(void *component, size_t component_size,
+			    uint decoder,
+			    const struct cxl_hdm_decoder_config *config)
+{
+	u8 *hdm;
+	uint count;
+	u32 ctrl;
+	int ret;
+
+	if (!config)
+		return -EINVAL;
+	ret = cxl_find_hdm(component, component_size, &hdm, &count);
+	if (ret)
+		return ret;
+	if (decoder >= count ||
+	    CXL_CM_OFFSET + (hdm - ((u8 *)component + CXL_CM_OFFSET)) +
+	    CXL_HDM_DECODER0_TARGET_LIST_LO(decoder) + sizeof(u32) >
+	    component_size)
+		return -ERANGE;
+
+	ctrl = readl(hdm + CXL_HDM_DECODER0_CTRL(decoder));
+	if (ctrl & CXL_HDM_DECODER_CTRL_COMMITTED) {
+		u64 base = (u64)readl(hdm +
+				      CXL_HDM_DECODER0_BASE_HI(decoder)) << 32;
+		u64 size = (u64)readl(hdm +
+				      CXL_HDM_DECODER0_SIZE_HI(decoder)) << 32;
+		u32 target = readl(hdm +
+				   CXL_HDM_DECODER0_TARGET_LIST_LO(decoder));
+		u32 flags = CXL_HDM_DECODER_CTRL_HOSTONLY |
+			    CXL_HDM_DECODER_CTRL_BI;
+
+		base |= readl(hdm + CXL_HDM_DECODER0_BASE_LO(decoder));
+		size |= readl(hdm + CXL_HDM_DECODER0_SIZE_LO(decoder));
+		if (base == (((u64)config->base_hi << 32) | config->base_lo) &&
+		    size == (((u64)config->size_hi << 32) | config->size_lo) &&
+		    (ctrl & flags) == (config->ctrl & flags) &&
+		    (target & 0xff) == (config->target_list_lo & 0xff))
+			return 0;
+		return -EBUSY;
+	}
+
+	ctrl = readl(hdm + CXL_HDM_DECODER_CTRL_OFFSET);
+	writel(ctrl | CXL_HDM_DECODER_GLOBAL_ENABLE,
+	       hdm + CXL_HDM_DECODER_CTRL_OFFSET);
+	writel(config->base_lo, hdm + CXL_HDM_DECODER0_BASE_LO(decoder));
+	writel(config->base_hi, hdm + CXL_HDM_DECODER0_BASE_HI(decoder));
+	writel(config->size_lo, hdm + CXL_HDM_DECODER0_SIZE_LO(decoder));
+	writel(config->size_hi, hdm + CXL_HDM_DECODER0_SIZE_HI(decoder));
+	writel(config->target_list_lo,
+	       hdm + CXL_HDM_DECODER0_TARGET_LIST_LO(decoder));
+	writel(config->ctrl, hdm + CXL_HDM_DECODER0_CTRL(decoder));
+
+	for (int timeout = 20; timeout; timeout--) {
+		ctrl = readl(hdm + CXL_HDM_DECODER0_CTRL(decoder));
+		if (ctrl & CXL_HDM_DECODER_CTRL_COMMIT_ERROR)
+			return -EIO;
+		if (ctrl & CXL_HDM_DECODER_CTRL_COMMITTED)
+			return 0;
+		mdelay(1);
+	}
+
+	return -ETIMEDOUT;
+}
+
 static int cxl_pci_cfg_read(void *ctx, uint offset, void *value, size_t size)
 {
 	struct udevice *dev = ctx;
@@ -265,66 +440,36 @@ static int cxl_regloc_physical(struct udevice *dev,
 
 static int cxl_read_hdm(void *component, struct cxl_device_info *info)
 {
-	u8 *cm = (u8 *)component + CXL_CM_OFFSET;
-	u32 cap_array;
-	uint cap_count;
-	uint index;
-	bool found = false;
+	u8 *hdm;
+	uint count;
+	int ret;
 
-	cap_array = readl(cm);
-	if (CXL_CM_CAP_HDR_ID(cap_array) != CXL_CM_CAP_HDR_EXPECTED_ID)
-		return -ENODEV;
-	cap_count = CXL_CM_CAP_HDR_COUNT(cap_array);
+	ret = cxl_find_hdm(component, CXL_COMPONENT_REG_BLOCK_SIZE, &hdm,
+			   &count);
+	if (ret)
+		return ret;
+	info->hdm_cap = readl(hdm + CXL_HDM_DECODER_CAP_OFFSET);
+	info->hdm_ctrl = readl(hdm + CXL_HDM_DECODER_CTRL_OFFSET);
+	info->hdm_decoder_count = count;
+	for (uint decoder = 0; decoder < count; decoder++) {
+		u32 base_lo;
+		u32 base_hi;
+		u32 size_lo;
+		u32 size_hi;
 
-	for (index = 1; index <= cap_count; index++) {
-		u32 header = readl(cm + index * sizeof(header));
-		u32 offset;
-		u8 *hdm;
-
-		if (CXL_CM_CAP_ID(header) != CXL_CM_CAP_ID_HDM)
-			continue;
-		if (found)
-			return -EEXIST;
-		offset = CXL_CM_CAP_PTR(header);
-		if (offset > CXL_CM_REGION_SIZE -
-		    (CXL_HDM_DECODER_CTRL_OFFSET + sizeof(u32)))
-			return -ERANGE;
-		hdm = cm + offset;
-		info->hdm_cap = readl(hdm + CXL_HDM_DECODER_CAP_OFFSET);
-		info->hdm_ctrl = readl(hdm + CXL_HDM_DECODER_CTRL_OFFSET);
-		info->hdm_decoder_count =
-			CXL_HDM_DECODER_COUNT(info->hdm_cap);
-		if (info->hdm_decoder_count > CXL_MAX_HDM_DECODERS)
-			return -EOVERFLOW;
-		for (uint decoder = 0;
-		     decoder < info->hdm_decoder_count; decoder++) {
-			u32 base_lo;
-			u32 base_hi;
-			u32 size_lo;
-			u32 size_hi;
-
-			if (offset + CXL_HDM_DECODER0_CTRL(decoder) +
-			    sizeof(u32) > CXL_CM_REGION_SIZE)
-				return -ERANGE;
-			base_lo = readl(hdm +
-					CXL_HDM_DECODER0_BASE_LO(decoder));
-			base_hi = readl(hdm +
-					CXL_HDM_DECODER0_BASE_HI(decoder));
-			size_lo = readl(hdm +
-					CXL_HDM_DECODER0_SIZE_LO(decoder));
-			size_hi = readl(hdm +
-					CXL_HDM_DECODER0_SIZE_HI(decoder));
-			info->hdm[decoder].base =
-				((u64)base_hi << 32) | base_lo;
-			info->hdm[decoder].size =
-				((u64)size_hi << 32) | size_lo;
-			info->hdm[decoder].ctrl =
-				readl(hdm + CXL_HDM_DECODER0_CTRL(decoder));
-		}
-		found = true;
+		base_lo = readl(hdm + CXL_HDM_DECODER0_BASE_LO(decoder));
+		base_hi = readl(hdm + CXL_HDM_DECODER0_BASE_HI(decoder));
+		size_lo = readl(hdm + CXL_HDM_DECODER0_SIZE_LO(decoder));
+		size_hi = readl(hdm + CXL_HDM_DECODER0_SIZE_HI(decoder));
+		info->hdm[decoder].base =
+			((u64)base_hi << 32) | base_lo;
+		info->hdm[decoder].size =
+			((u64)size_hi << 32) | size_lo;
+		info->hdm[decoder].ctrl =
+			readl(hdm + CXL_HDM_DECODER0_CTRL(decoder));
 	}
 
-	return found ? 0 : -ENOENT;
+	return 0;
 }
 
 int cxl_probe_device(struct udevice *dev, struct cxl_device_info *info)
@@ -356,6 +501,10 @@ int cxl_probe_device(struct udevice *dev, struct cxl_device_info *info)
 
 	ret = cxl_find_dvsec(&reader, PCI_VENDOR_ID_CXL,
 			     CXL_DVSEC_PCIE_DEVICE, &info->device_dvsec);
+	if (ret)
+		return ret;
+	ret = cxl_dvsec_mem_capacity(&reader, &info->device_dvsec,
+				     &info->mem_capacity);
 	if (ret)
 		return ret;
 	ret = dm_pci_read_config16(dev,

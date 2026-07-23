@@ -285,3 +285,58 @@ static int lib_test_cxl_cm_cap_pointer(struct unit_test_state *uts)
 }
 
 LIB_TEST(lib_test_cxl_cm_cap_pointer, 0);
+
+static int lib_test_cxl_dvsec_mem_capacity(struct unit_test_state *uts)
+{
+	struct cxl_test_cfg cfg = {};
+	struct cxl_cfg_reader reader = {
+		.ctx = &cfg,
+		.read = cxl_test_cfg_read,
+	};
+	struct cxl_dvsec dvsec = {
+		.offset = 0x100,
+		.length = 0x38,
+	};
+	u64 capacity;
+
+	put_unaligned_le32(0, &cfg.data[0x118]);
+	put_unaligned_le32(0x10000003, &cfg.data[0x11c]);
+	put_unaligned_le32(1, &cfg.data[0x128]);
+	put_unaligned_le32(0x20000003, &cfg.data[0x12c]);
+
+	ut_assertok(cxl_dvsec_mem_capacity(&reader, &dvsec, &capacity));
+	ut_asserteq_64(0x120000000ULL, capacity);
+
+	dvsec.length = 0x1f;
+	ut_asserteq(-EBADMSG,
+		    cxl_dvsec_mem_capacity(&reader, &dvsec, &capacity));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_dvsec_mem_capacity, 0);
+
+static int lib_test_cxl_hdm_decoder_config(struct unit_test_state *uts)
+{
+	struct cxl_hdm_decoder_config config;
+
+	ut_assertok(cxl_hdm_build_decoder_config(0x1000000000ULL, 0x10000000,
+						 1, true, false, &config));
+	ut_asserteq(0, config.base_lo);
+	ut_asserteq(0x10, config.base_hi);
+	ut_asserteq(0x10000000, config.size_lo);
+	ut_asserteq(0, config.size_hi);
+	ut_asserteq(CXL_HDM_DECODER_CTRL_COMMIT |
+		    CXL_HDM_DECODER_CTRL_HOSTONLY, config.ctrl);
+	ut_asserteq(1, config.target_list_lo);
+	ut_asserteq(-EINVAL,
+		    cxl_hdm_build_decoder_config(0x1000000001ULL, 0x10000000,
+						 0, false, false, &config));
+	ut_asserteq(-EINVAL,
+		    cxl_hdm_build_decoder_config(0x1000000000ULL, 0x08000000,
+						 0, false, false, &config));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_hdm_decoder_config, 0);
