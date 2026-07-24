@@ -69,6 +69,11 @@ Useful firmware checks are:
 .. code-block:: none
 
    => cxl init
+   => cxl list
+   => cxl info 41.00.0
+   => cxl info 42.00.0
+   => qfw list
+   => acpi list
 
 The same mixed Type 2 + Type 3 path can be checked automatically through
 OpenSBI, U-Boot EFI, Linux CXL region assembly, and DAX publication:
@@ -79,11 +84,6 @@ OpenSBI, U-Boot EFI, Linux CXL region assembly, and DAX publication:
      --qemu /path/to/qemu-system-riscv64 \
      --u-boot build_sifive_u_cxl/u-boot.bin \
      --linux /path/to/linux/arch/riscv/boot/Image
-   => cxl list
-   => cxl info 41.00.0
-   => cxl info 42.00.0
-   => qfw list
-   => acpi list
 
 For an EFI-stub Linux ``Image`` preloaded at ``0x90000000``, pass its exact
 hexadecimal byte size to ``bootefi``:
