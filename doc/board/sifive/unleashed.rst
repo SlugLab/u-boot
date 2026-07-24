@@ -69,6 +69,16 @@ Useful firmware checks are:
 .. code-block:: none
 
    => cxl init
+
+The same mixed Type 2 + Type 3 path can be checked automatically through
+OpenSBI, U-Boot EFI, Linux CXL region assembly, and DAX publication:
+
+.. code-block:: bash
+
+   python3 tools/cxl_sifive_u_e2e.py \
+     --qemu /path/to/qemu-system-riscv64 \
+     --u-boot build_sifive_u_cxl/u-boot.bin \
+     --linux /path/to/linux/arch/riscv/boot/Image
    => cxl list
    => cxl info 41.00.0
    => cxl info 42.00.0

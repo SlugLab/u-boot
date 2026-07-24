@@ -10,6 +10,7 @@
 #include <string.h>
 #include <asm/io.h>
 #include <linux/delay.h>
+#include <linux/log2.h>
 
 int cxl_find_dvsec(const struct cxl_cfg_reader *reader, u16 vendor, u16 id,
 		   struct cxl_dvsec *result)
@@ -357,21 +358,32 @@ static int cxl_pci_cfg_read(void *ctx, uint offset, void *value, size_t size)
 	return ret;
 }
 
-static int cxl_bar_base(struct udevice *dev, u8 bir, u64 *base)
+bool cxl_range_fits(u64 offset, u64 length, u64 aperture_size)
 {
-	u32 lo;
-	u32 hi = 0;
+	return length && offset <= aperture_size &&
+	       length <= aperture_size - offset;
+}
+
+static int cxl_bar_base_size(struct udevice *dev, u8 bir, u64 *base,
+			     u64 *size)
+{
+	u16 command;
+	u32 lo, hi = 0;
+	u32 mask_lo = 0, mask_hi = 0;
+	bool is_64;
+	int restore_ret;
 	int ret;
 
-	if (!base || bir > 5)
+	if (!base || !size || bir > 5)
 		return -EINVAL;
 	ret = dm_pci_read_config32(dev, PCI_BASE_ADDRESS_0 + bir * 4, &lo);
 	if (ret)
 		return ret;
 	if (!lo || lo == 0xffffffff || (lo & PCI_BASE_ADDRESS_SPACE_IO))
 		return -ENXIO;
-	if ((lo & PCI_BASE_ADDRESS_MEM_TYPE_MASK) ==
-	    PCI_BASE_ADDRESS_MEM_TYPE_64) {
+	is_64 = (lo & PCI_BASE_ADDRESS_MEM_TYPE_MASK) ==
+		PCI_BASE_ADDRESS_MEM_TYPE_64;
+	if (is_64) {
 		if (bir == 5)
 			return -EINVAL;
 		ret = dm_pci_read_config32(dev,
@@ -382,8 +394,65 @@ static int cxl_bar_base(struct udevice *dev, u8 bir, u64 *base)
 	}
 
 	*base = ((u64)hi << 32) | (lo & PCI_BASE_ADDRESS_MEM_MASK);
+	ret = dm_pci_read_config16(dev, PCI_COMMAND, &command);
+	if (ret)
+		return ret;
+	ret = dm_pci_write_config16(dev, PCI_COMMAND,
+				    command & ~PCI_COMMAND_MEMORY);
+	if (ret)
+		return ret;
+	ret = dm_pci_write_config32(dev, PCI_BASE_ADDRESS_0 + bir * 4,
+				    0xffffffff);
+	if (ret)
+		goto restore;
+	if (is_64) {
+		ret = dm_pci_write_config32(dev,
+					    PCI_BASE_ADDRESS_0 +
+					    (bir + 1) * 4, 0xffffffff);
+		if (ret)
+			goto restore;
+	}
+	ret = dm_pci_read_config32(dev, PCI_BASE_ADDRESS_0 + bir * 4,
+				   &mask_lo);
+	if (ret)
+		goto restore;
+	if (is_64)
+		ret = dm_pci_read_config32(dev,
+					   PCI_BASE_ADDRESS_0 +
+					   (bir + 1) * 4, &mask_hi);
 
-	return *base ? 0 : -ENXIO;
+restore:
+	if (is_64) {
+		restore_ret = dm_pci_write_config32(dev,
+						    PCI_BASE_ADDRESS_0 +
+						    (bir + 1) * 4, hi);
+		if (!ret)
+			ret = restore_ret;
+	}
+	restore_ret = dm_pci_write_config32(dev,
+					    PCI_BASE_ADDRESS_0 + bir * 4, lo);
+	if (!ret)
+		ret = restore_ret;
+	restore_ret = dm_pci_write_config16(dev, PCI_COMMAND, command);
+	if (!ret)
+		ret = restore_ret;
+	if (ret)
+		return ret;
+
+	if (is_64) {
+		u64 mask = ((u64)mask_hi << 32) |
+			   (mask_lo & PCI_BASE_ADDRESS_MEM_MASK);
+
+		*size = ~mask + 1;
+	} else {
+		u32 mask = mask_lo & PCI_BASE_ADDRESS_MEM_MASK;
+
+		*size = (u32)(~mask + 1);
+	}
+	if (!*base || !*size || !is_power_of_2(*size))
+		return -ENXIO;
+
+	return 0;
 }
 
 static int cxl_map_component(struct udevice *dev,
@@ -391,15 +460,18 @@ static int cxl_map_component(struct udevice *dev,
 			     void **mapped, phys_addr_t *physical)
 {
 	u64 bar;
+	u64 bar_size;
 	u64 bus_addr;
 	void *ptr;
 	int ret;
 
-	ret = cxl_bar_base(dev, component->bir, &bar);
+	ret = cxl_bar_base_size(dev, component->bir, &bar, &bar_size);
 	if (ret)
 		return ret;
 	if (component->offset > U64_MAX - bar ||
-	    component->offset > SIZE_MAX - CXL_COMPONENT_REG_BLOCK_SIZE)
+	    component->offset > SIZE_MAX - CXL_COMPONENT_REG_BLOCK_SIZE ||
+	    !cxl_range_fits(component->offset,
+			    CXL_COMPONENT_REG_BLOCK_SIZE, bar_size))
 		return -ERANGE;
 	bus_addr = bar + component->offset;
 	ptr = dm_pci_map_bar(dev, PCI_BASE_ADDRESS_0 + component->bir * 4,
@@ -423,13 +495,15 @@ static int cxl_regloc_physical(struct udevice *dev,
 			       phys_addr_t *physical)
 {
 	u64 bar;
+	u64 bar_size;
 	u64 bus_addr;
 	int ret;
 
-	ret = cxl_bar_base(dev, regloc->bir, &bar);
+	ret = cxl_bar_base_size(dev, regloc->bir, &bar, &bar_size);
 	if (ret)
 		return ret;
-	if (regloc->offset > U64_MAX - bar)
+	if (regloc->offset > U64_MAX - bar ||
+	    !cxl_range_fits(regloc->offset, 1, bar_size))
 		return -ERANGE;
 	bus_addr = bar + regloc->offset;
 	*physical = dm_pci_bus_to_phys(dev, bus_addr, 1, PCI_REGION_TYPE,

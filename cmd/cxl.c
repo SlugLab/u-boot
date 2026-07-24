@@ -289,6 +289,13 @@ static int cxl_init_qemu_bridge(const struct cxl_qemu_bridge_info *bridge)
 					      index, &config);
 		if (ret)
 			break;
+		printf("CXL host decoder%u: HPA %016llx size %016llx",
+		       index, (unsigned long long)endpoint->hpa,
+		       (unsigned long long)endpoint->info.mem_capacity);
+		printf(" target %u ctrl %08x\n",
+		       endpoint->target,
+		       (u32)(config.ctrl |
+			     CXL_HDM_DECODER_CTRL_COMMITTED));
 
 		ret = cxl_hdm_build_decoder_config(endpoint->hpa,
 						   endpoint->info.mem_capacity,
@@ -309,11 +316,14 @@ static int cxl_init_qemu_bridge(const struct cxl_qemu_bridge_info *bridge)
 			break;
 
 		cxl_print_bdf(endpoint->info.bdf);
-		printf(" %s decoder0: HPA %016llx size %016llx target %u\n",
+		printf(" %s decoder0: HPA %016llx size %016llx",
 		       cxl_type_name(endpoint->info.type),
 		       (unsigned long long)endpoint->hpa,
-		       (unsigned long long)endpoint->info.mem_capacity,
-		       endpoint->target);
+		       (unsigned long long)endpoint->info.mem_capacity);
+		printf(" target %u ctrl %08x\n",
+		       endpoint->target,
+		       (u32)(config.ctrl |
+			     CXL_HDM_DECODER_CTRL_COMMITTED));
 	}
 
 	unmap_sysmem(host_component);

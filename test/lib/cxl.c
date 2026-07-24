@@ -276,6 +276,20 @@ static int lib_test_cxl_regloc_wrapping_component(struct unit_test_state *uts)
 
 LIB_TEST(lib_test_cxl_regloc_wrapping_component, 0);
 
+static int lib_test_cxl_range_fits(struct unit_test_state *uts)
+{
+	ut_assert(cxl_range_fits(0, SZ_64K, SZ_64K));
+	ut_assert(cxl_range_fits(SZ_64K, 1, SZ_128K));
+	ut_assert(!cxl_range_fits(1, SZ_64K, SZ_64K));
+	ut_assert(!cxl_range_fits(SZ_128K, 1, SZ_64K));
+	ut_assert(!cxl_range_fits(0, 0, SZ_64K));
+	ut_assert(!cxl_range_fits(U64_MAX, 2, U64_MAX));
+
+	return 0;
+}
+
+LIB_TEST(lib_test_cxl_range_fits, 0);
+
 static int lib_test_cxl_cm_cap_pointer(struct unit_test_state *uts)
 {
 	/* QEMU encodes an HDM capability at byte offset 0x80. */

@@ -155,6 +155,7 @@ int cxl_hdm_build_decoder_config(u64 base, u64 size, u8 target,
 int cxl_hdm_program_decoder(void *component, size_t component_size,
 			    uint decoder,
 			    const struct cxl_hdm_decoder_config *config);
+bool cxl_range_fits(u64 offset, u64 length, u64 aperture_size);
 int cxl_probe_device(struct udevice *dev, struct cxl_device_info *info);
 int cxl_qemu_bridge_info(struct udevice *dev,
 			 struct cxl_qemu_bridge_info *info);

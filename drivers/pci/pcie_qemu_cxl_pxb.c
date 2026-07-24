@@ -28,6 +28,20 @@ struct qemu_cxl_pxb_priv {
 	struct cxl_qemu_bridge_info info;
 };
 
+static bool qemu_cxl_range_contains(u64 aperture_base, u64 aperture_size,
+				    u64 base, u64 size)
+{
+	u64 aperture_end;
+
+	if (!aperture_size || !size ||
+	    aperture_base > U64_MAX - aperture_size ||
+	    base > U64_MAX - size)
+		return false;
+	aperture_end = aperture_base + aperture_size;
+
+	return base >= aperture_base && base + size <= aperture_end;
+}
+
 static int qemu_cxl_pxb_read64(struct udevice *dev, uint offset, u64 *value)
 {
 	u32 lo;
@@ -67,6 +81,9 @@ static int qemu_cxl_pxb_probe(struct udevice *dev)
 {
 	struct qemu_cxl_pxb_priv *priv = dev_get_priv(dev);
 	struct pci_controller *hose = dev_get_uclass_priv(dev);
+	struct udevice *controller = pci_get_controller(dev);
+	u64 fmw_aperture[2];
+	u64 host_aperture[2];
 	u8 signature[3];
 	u8 bus;
 	u8 length;
@@ -137,10 +154,33 @@ static int qemu_cxl_pxb_probe(struct udevice *dev)
 		if (ret)
 			return ret;
 	}
-	if (!priv->info.component_base ||
-	    priv->info.component_size < CXL_COMPONENT_REG_BLOCK_SIZE ||
-	    !priv->info.fmw[0].size)
+	ret = dev_read_u64(controller, "qemu,cxl-host-reg-base",
+			   &host_aperture[0]);
+	if (ret)
 		return -EBADMSG;
+	ret = dev_read_u64(controller, "qemu,cxl-host-reg-size",
+			   &host_aperture[1]);
+	if (ret)
+		return -EBADMSG;
+	ret = dev_read_u64(controller, "qemu,cxl-fmw-aperture-base",
+			   &fmw_aperture[0]);
+	if (ret)
+		return -EBADMSG;
+	ret = dev_read_u64(controller, "qemu,cxl-fmw-aperture-size",
+			   &fmw_aperture[1]);
+	if (ret)
+		return -EBADMSG;
+	if (priv->info.component_size < CXL_COMPONENT_REG_BLOCK_SIZE ||
+	    !qemu_cxl_range_contains(host_aperture[0], host_aperture[1],
+				     priv->info.component_base,
+				     priv->info.component_size))
+		return -EBADMSG;
+	for (uint index = 0; index < fmw_count; index++)
+		if (!qemu_cxl_range_contains(fmw_aperture[0],
+					     fmw_aperture[1],
+					     priv->info.fmw[index].base,
+					     priv->info.fmw[index].size))
+			return -EBADMSG;
 
 	dev->seq_ = bus;
 	hose->first_busno = bus;
